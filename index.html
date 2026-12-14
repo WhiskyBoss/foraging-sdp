@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>狀態相依覓食 SDP — State-Dependent Foraging</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0f1a14;color:#e8f2e9;line-height:1.55}
+header{padding:22px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h2{font-size:19px;margin:0 0 10px}
+.sub{color:#a9c8ae}.wrap{max-width:1080px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:#18271d;border:1px solid #2c4634;border-radius:14px;padding:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+label{display:block;font-size:14px;color:#c6ddc9}input[type=range]{width:100%}select,button{background:#24402d;color:#fff;border:1px solid #3d6a4a;border-radius:9px;padding:9px 12px;font-size:15px}
+button{cursor:pointer}button:hover{background:#2e5439}.val{font-weight:700;color:#ffd166}
+canvas{width:100%;height:auto;background:#0b130e;border-radius:10px;display:block}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{background:#101d14;border-radius:10px;padding:10px}.stat b{display:block;font-size:21px;color:#ffd166}
+.legend span{display:inline-block;margin-right:14px}.sw{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #2c4634;padding:5px 7px;text-align:center}
+.note{color:#a9c8ae;font-size:14px}footer{max-width:1080px;margin:auto;padding:0 16px 28px;color:#8fae95;font-size:13px}
+code{background:#0b130e;padding:1px 5px;border-radius:4px}
+</style></head><body>
+<header><h1>🦉 狀態相依覓食 SDP</h1><p class="sub">State-Dependent Foraging — 以隨機動態規劃（stochastic dynamic programming）由終局往回推，精確求出每個「能量儲備 × 剩餘時間」狀態下，休息／安全覓食／冒險覓食何者最優。教學模型，參數為示意範例。</p></header>
+<div class="wrap">
+<section class="card"><h2>參數</h2><div class="grid">
+<label>時間地平線 T（步）<span class="val" id="vT"></span><input type="range" id="inT" min="5" max="60" step="1" value="30"></label>
+<label>能量上限 X<sub>max</sub> <span class="val" id="vX"></span><input type="range" id="inX" min="10" max="50" step="1" value="30"></label>
+<label>安全區覓食成功率 <span class="val" id="vPs"></span><input type="range" id="inPs" min="0" max="1" step="0.05" value="0.6"></label>
+<label>冒險區覓食成功率 <span class="val" id="vPr"></span><input type="range" id="inPr" min="0" max="1" step="0.05" value="0.45"></label>
+<label>冒險區捕食風險 <span class="val" id="vRisk"></span><input type="range" id="inRisk" min="0" max="0.3" step="0.005" value="0.06"></label>
+<label>每步代謝成本 <span class="val" id="vCost"></span><input type="range" id="inCost" min="0" max="4" step="0.5" value="1.5"></label>
+<label>起始能量 x₀ <span class="val" id="vX0"></span><input type="range" id="inX0" min="1" max="50" step="1" value="10"></label>
+<label>情境預設<select id="preset"><option value="">自訂</option><option value="winter">嚴冬：高成本、低成功率</option><option value="predator">捕食者多：冒險區極危險</option><option value="abundant">食物豐盛</option></select></label>
+</div><p><button id="btnSolve">重新求解</button> <button id="btnSim">以最優策略模擬 2000 隻個體</button></p>
+<p class="note">動作：<b>休息</b>（不覓食、捕食風險 0.2%）、<b>安全區</b>（成功 +4 能量、風險 1%）、<b>冒險區</b>（成功 +11 能量、風險可調）。失敗得 0。每步先付代謝成本；能量 ≤0 即餓死（適存度 0），被捕食亦為 0。終局適存度 Φ(x)=1−e<sup>−x/8</sup>（邊際遞減）。</p></section>
+
+<section class="card"><h2>結果</h2><div class="stats">
+<div class="stat">起始狀態最優適存度 V₀(x₀)<b id="sV">–</b></div>
+<div class="stat">起始最優動作<b id="sA">–</b></div>
+<div class="stat">模擬存活到終局比例<b id="sSurv">–</b></div>
+<div class="stat">模擬平均終局適存度<b id="sFit">–</b></div>
+</div><p class="note" id="insight"></p></section>
+
+<section class="card"><h2>最優決策矩陣（能量 × 剩餘步數）</h2>
+<p class="legend"><span><i class="sw" style="background:#3a7ca5"></i>休息</span><span><i class="sw" style="background:#58a05c"></i>安全區</span><span><i class="sw" style="background:#d95f43"></i>冒險區</span><span><i class="sw" style="background:#222"></i>已死亡 x=0</span></p>
+<canvas id="cvPolicy" width="960" height="520"></canvas>
+<p class="note">橫軸：剩餘步數（左＝接近終局）；縱軸：能量儲備（上＝高）。典型圖樣：能量低且時間不多時被迫冒險（「絕望區」），能量充足時轉為保守。</p></section>
+
+<section class="card"><h2>價值函數 V(x, t)</h2><canvas id="cvValue" width="960" height="420"></canvas>
+<p class="note">曲線：不同剩餘步數下，適存度期望值隨能量的變化。凹形來自終局函數的邊際遞減——這正是「餓時冒險、飽時保守」的根源。</p></section>
+
+<section class="card"><h2>方法（精確向後歸納）</h2>
+<p>狀態 x∈{0,…,X<sub>max</sub>}，時間 t=0…T。Bellman 方程：</p>
+<p><code>V_t(x) = max_a (1−p_a) · E[ V_{t+1}( clamp(x − c + G_a, 0, X_max) ) ]</code>，<code>V_T(x)=Φ(x)</code>，<code>V_t(0)=0</code>。</p>
+<p class="note">由 t=T−1 往回逐格計算，每格對三個動作各取期望後取最大——這是有限地平線 SDP 的精確解（非近似、非模擬搜尋）。前向模擬僅用來驗證策略表現（固定種子亂數，可重現）。此為教學模型：真實動物還面臨資訊不完全、競爭與學習等本模型未含因素。</p>
+<div id="tblWrap"></div></section>
+</div>
+<footer>免責聲明：本網站為非營利教育用途之教學模型，所有參數與結果均為示意範例，不構成生態保育、動物管理或任何專業建議。演算法為教科書式隨機動態規劃之示範實作。</footer>
+<script>
+"use strict";
+var ACTIONS=[
+ {name:"休息",gain:0,prob:0,risk:0.002},
+ {name:"安全區",gain:4,prob:0.6,risk:0.01},
+ {name:"冒險區",gain:11,prob:0.45,risk:0.06}
+];
+function terminalFitness(x){return x<=0?0:1-Math.exp(-x/8);}
+function clampX(x,xmax){return x<0?0:(x>xmax?xmax:x);}
+function defaultParams(){return{T:30,xmax:30,cost:1.5,
+ actions:[{name:"休息",gain:0,prob:0,risk:0.002},
+          {name:"安全區",gain:4,prob:0.6,risk:0.01},
+          {name:"冒險區",gain:11,prob:0.45,risk:0.06}]};}
+/* Exact backward induction. V[t][x], policy[t][x] for t=0..T-1 */
+function solve(p){
+ p=p||defaultParams();
+ var T=p.T,xmax=p.xmax,V=[],policy=[],t,x,a;
+ var term=[];for(x=0;x<=xmax;x++)term.push(terminalFitness(x));
+ V[T]=term;
+ for(t=T-1;t>=0;t--){
+  V[t]=new Array(xmax+1);policy[t]=new Array(xmax+1);
+  V[t][0]=0;policy[t][0]=-1;
+  for(x=1;x<=xmax;x++){
+   var best=-Infinity,bestA=0;
+   for(a=0;a<p.actions.length;a++){
+    var act=p.actions[a];
+    var xFail=clampX(Math.round(x-p.cost),xmax);
+    var xSucc=clampX(Math.round(x-p.cost+act.gain),xmax);
+    var ev=(1-act.risk)*((1-act.prob)*V[t+1][xFail]+act.prob*V[t+1][xSucc]);
+    if(ev>best){best=ev;bestA=a;}
+   }
+   V[t][x]=best;policy[t][x]=bestA;
+  }
+ }
+ return{V:V,policy:policy,params:p};
+}
+function mulberry32(seed){var s=seed>>>0;return function(){s=(s+0x6D2B79F5)>>>0;var z=s;z=Math.imul(z^(z>>>15),z|1);z^=z+Math.imul(z^(z>>>7),z|61);return((z^(z>>>14))>>>0)/4294967296;};}
+/* Forward Monte Carlo under a given policy (validation only) */
+function simulate(p,sol,x0,n,seed){
+ var rnd=mulberry32(seed==null?12345:seed),surv=0,fitSum=0,actCount=[0,0,0],i,t;
+ for(i=0;i<n;i++){
+  var x=x0,alive=true;
+  for(t=0;t<p.T;t++){
+   if(x<=0){alive=false;break;}
+   var a=sol.policy[t][Math.min(x,p.xmax)];if(a<0){alive=false;break;}
+   actCount[a]++;
+   var act=p.actions[a];
+   if(rnd()<act.risk){alive=false;x=0;break;}
+   var g=(rnd()<act.prob)?act.gain:0;
+   x=clampX(Math.round(x-p.cost+g),p.xmax);
+   if(x<=0){alive=false;break;}
+  }
+  if(alive&&x>0)surv++;
+  fitSum+=alive?terminalFitness(x):0;
+ }
+ return{survival:surv/n,meanFitness:fitSum/n,actionCounts:actCount,n:n};
+}
+function actionShares(sol){var c=[0,0,0],tot=0,t,x;for(t=0;t<sol.policy.length;t++)for(x=1;x<sol.policy[t].length;x++){c[sol.policy[t][x]]++;tot++;}return c.map(function(v){return tot?v/tot:0;});}
+
+var state={sol:null,params:null};
+function readParams(){
+ var p=defaultParams();
+ p.T=+document.getElementById("inT").value;
+ p.xmax=+document.getElementById("inX").value;
+ p.cost=+document.getElementById("inCost").value;
+ p.actions[1].prob=+document.getElementById("inPs").value;
+ p.actions[2].prob=+document.getElementById("inPr").value;
+ p.actions[2].risk=+document.getElementById("inRisk").value;
+ return p;
+}
+function fmt(id,v){document.getElementById(id).textContent=v;}
+function drawPolicy(sol){
+ var cv=document.getElementById("cvPolicy");if(!cv||!cv.getContext)return;
+ var ctx;try{ctx=cv.getContext("2d");}catch(e){return;}if(!ctx)return;
+ var W=cv.width,H=cv.height,padL=56,padB=38,padT=12,padR=12;
+ var T=sol.params.T,xmax=sol.params.xmax;
+ var cw=(W-padL-padR)/T,ch=(H-padT-padB)/(xmax+1);
+ var colors=["#3a7ca5","#58a05c","#d95f43"];
+ ctx.fillStyle="#0b130e";ctx.fillRect(0,0,W,H);
+ for(var t=0;t<T;t++)for(var x=0;x<=xmax;x++){
+  var rem=T-t; /* column by remaining steps */
+  var cx=padL+(rem-1)*cw, cy=padT+(xmax-x)*ch;
+  ctx.fillStyle=x===0?"#222":colors[sol.policy[t][x]];
+  ctx.fillRect(cx,cy,Math.ceil(cw),Math.ceil(ch));
+ }
+ ctx.fillStyle="#c6ddc9";ctx.font="13px sans-serif";
+ ctx.fillText("剩餘步數 →",padL,H-10);
+ ctx.save();ctx.translate(16,H/2);ctx.rotate(-Math.PI/2);ctx.fillText("能量儲備 x →",-40,0);ctx.restore();
+ ctx.fillText(String(xmax),26,padT+12);ctx.fillText("0",34,H-padB);
+ ctx.fillText("1",padL,H-22);ctx.fillText(String(T),W-padR-18,H-22);
+}
+function drawValue(sol){
+ var cv=document.getElementById("cvValue");if(!cv||!cv.getContext)return;
+ var ctx;try{ctx=cv.getContext("2d");}catch(e){return;}if(!ctx)return;
+ var W=cv.width,H=cv.height,padL=52,padB=36,padT=14,padR=90;
+ var xmax=sol.params.xmax,T=sol.params.T;
+ ctx.fillStyle="#0b130e";ctx.fillRect(0,0,W,H);
+ ctx.strokeStyle="#2c4634";ctx.beginPath();
+ ctx.moveTo(padL,padT);ctx.lineTo(padL,H-padB);ctx.lineTo(W-padR,H-padB);ctx.stroke();
+ var rems=[0,Math.max(1,Math.round(T/4)),Math.max(1,Math.round(T/2)),T];
+ var cols=["#8fae95","#58a05c","#ffd166","#d95f43"];
+ ctx.font="13px sans-serif";
+ rems.forEach(function(rem,i){
+  var t=T-rem;ctx.strokeStyle=cols[i];ctx.lineWidth=2;ctx.beginPath();
+  for(var x=0;x<=xmax;x++){
+   var px=padL+(W-padL-padR)*x/xmax, py=(H-padB)-(H-padT-padB)*sol.V[t][x];
+   if(x===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+  }
+  ctx.stroke();ctx.fillStyle=cols[i];
+  ctx.fillText("剩 "+rem+" 步",W-padR+8,padT+18+i*20);
+ });
+ ctx.fillStyle="#c6ddc9";ctx.fillText("能量 x →",W-padR-70,H-10);ctx.fillText("V=1",8,padT+10);ctx.fillText("0",30,H-padB);
+}
+function render(sim){
+ var p=readParams();state.params=p;state.sol=solve(p);
+ var x0=Math.min(+document.getElementById("inX0").value,p.xmax);
+ fmt("vT",p.T);fmt("vX",p.xmax);fmt("vPs",p.actions[1].prob.toFixed(2));
+ fmt("vPr",p.actions[2].prob.toFixed(2));fmt("vRisk",(p.actions[2].risk*100).toFixed(1)+"%");
+ fmt("vCost",p.cost);fmt("vX0",x0);
+ fmt("sV",state.sol.V[0][x0].toFixed(4));
+ fmt("sA",p.actions[state.sol.policy[0][x0]].name);
+ var shares=actionShares(state.sol);
+ document.getElementById("insight").textContent=
+  "決策矩陣占比：休息 "+(shares[0]*100).toFixed(1)+"%、安全區 "+(shares[1]*100).toFixed(1)+"%、冒險區 "+(shares[2]*100).toFixed(1)+"%。"+
+  (state.sol.policy[0][x0]===2?"起始能量偏低，最優解選擇冒險——低儲備時適存度函數陡峭，值得用風險換能量。":
+   state.sol.policy[0][x0]===0?"起始儲備充足，最優解選擇休息保命——邊際收益已低，不值得冒險。":
+   "起始狀態下安全區為最優——穩定收益勝過冒險。");
+ if(sim){
+  var r=simulate(p,state.sol,x0,2000,12345);
+  fmt("sSurv",(r.survival*100).toFixed(1)+"%");
+  fmt("sFit",r.meanFitness.toFixed(4)+"（理論 V₀="+state.sol.V[0][x0].toFixed(4)+"）");
+ }
+ drawPolicy(state.sol);drawValue(state.sol);
+ /* small table: policy at t=0 for selected x */
+ var xs=[1,2,3,5,8,12,16,20,25,p.xmax].filter(function(v,i,a){return v<=p.xmax&&a.indexOf(v)===i;});
+ var html="<table><tr><th>x（t=0）</th>"+xs.map(function(x){return "<th>"+x+"</th>";}).join("")+"</tr>"+
+  "<tr><td>最優動作</td>"+xs.map(function(x){return "<td>"+p.actions[state.sol.policy[0][x]].name+"</td>";}).join("")+"</tr>"+
+  "<tr><td>V₀(x)</td>"+xs.map(function(x){return "<td>"+state.sol.V[0][x].toFixed(3)+"</td>";}).join("")+"</tr></table>";
+ document.getElementById("tblWrap").innerHTML=html;
+}
+function applyPreset(name){
+ var set=function(id,v){document.getElementById(id).value=v;};
+ if(name==="winter"){set("inCost",3);set("inPs",0.35);set("inPr",0.3);set("inRisk",0.04);}
+ if(name==="predator"){set("inCost",1.5);set("inPs",0.6);set("inPr",0.5);set("inRisk",0.2);}
+ if(name==="abundant"){set("inCost",1);set("inPs",0.85);set("inPr",0.6);set("inRisk",0.03);}
+ render(false);
+}
+["inT","inX","inPs","inPr","inRisk","inCost","inX0"].forEach(function(id){
+ document.getElementById(id).addEventListener("input",function(){render(false);});
+});
+document.getElementById("btnSolve").addEventListener("click",function(){render(false);});
+document.getElementById("btnSim").addEventListener("click",function(){render(true);});
+document.getElementById("preset").addEventListener("change",function(e){if(e.target.value)applyPreset(e.target.value);});
+render(true);
+window.__app={solve:solve,simulate:simulate,terminalFitness:terminalFitness,defaultParams:defaultParams,
+ actionShares:actionShares,mulberry32:mulberry32,getState:function(){return state;},render:render};
+</script></body></html>
